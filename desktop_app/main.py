@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import threading
 from urllib.parse import urlsplit, urlunsplit
 
 import webview
@@ -46,24 +47,51 @@ class DesktopBridge:
     def __init__(self, pos_url):
         self.pos_url = pos_url
         self.pos_window = None
+        self._pos_lock = threading.RLock()
+
+    def _pos_closed(self, closed_window):
+        # pywebview mantiene la ventana viva en su objeto Python aunque se
+        # cierre desde Windows. Limpiar la referencia permite abrir otra venta
+        # en el siguiente inicio de sesión.
+        with self._pos_lock:
+            if self.pos_window is closed_window:
+                self.pos_window = None
 
     def open_pos(self):
-        if self.pos_window is None:
-            self.pos_window = webview.create_window(
-                "Mi Querido Lomito - Punto de venta",
-                self.pos_url,
-                width=1100,
-                height=800,
-                min_size=(360, 600),
-                text_select=True,
-                confirm_close=False,
-            )
-        else:
+        # El callback puede llegar más de una vez (por recargas o reintentos
+        # del JavaScript). Serializarlo evita crear varias ventanas WebView2.
+        with self._pos_lock:
+            if self.pos_window is None:
+                window = webview.create_window(
+                    "Mi Querido Lomito - Punto de venta",
+                    self.pos_url,
+                    width=1100,
+                    height=800,
+                    min_size=(360, 600),
+                    text_select=True,
+                    confirm_close=False,
+                )
+                self.pos_window = window
+                window.events.closed += lambda: self._pos_closed(window)
+                return True
+
             try:
                 self.pos_window.show()
                 self.pos_window.restore()
             except Exception:
-                pass
+                # Si WebView2 perdió su handle, olvida la referencia dañada.
+                self.pos_window = None
+                window = webview.create_window(
+                    "Mi Querido Lomito - Punto de venta",
+                    self.pos_url,
+                    width=1100,
+                    height=800,
+                    min_size=(360, 600),
+                    text_select=True,
+                    confirm_close=False,
+                )
+                self.pos_window = window
+                window.events.closed += lambda: self._pos_closed(window)
         return True
 
 
